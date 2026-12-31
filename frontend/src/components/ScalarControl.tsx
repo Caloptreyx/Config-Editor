@@ -1,7 +1,7 @@
 import Switch from '@/elements/input/Switch.tsx';
 import TextArea from '@/elements/input/TextArea.tsx';
 import TextInput from '@/elements/input/TextInput.tsx';
-import { inferFlatScalar, isFlatFormat } from '../lib/formats.ts';
+import { scalarFromText } from '../lib/formats.ts';
 import { isValidScalar, type Node, type NodePath, type TextNode, updateAt } from '../lib/node.ts';
 import { useExtTranslations } from '../translations.ts';
 import { useDocumentEditing } from './documentEditing.ts';
@@ -17,10 +17,8 @@ function TextControl({ node, name, onChange }: { node: TextNode; name: string; o
   const { t: tExt } = useExtTranslations();
   const { format, readOnly } = useDocumentEditing();
 
-  // flat formats store text, so the kind follows from what is typed and is never invalid
-  const nodeFromText = (text: string): Node =>
-    isFlatFormat(format) ? inferFlatScalar(text) : { kind: node.kind, value: text };
-  const error = node.kind !== 'string' && !isValidScalar(node) ? tExt(INVALID_MESSAGE_KEYS[node.kind], {}) : undefined;
+  const error =
+    node.kind !== 'string' && !isValidScalar(node, format) ? tExt(INVALID_MESSAGE_KEYS[node.kind], {}) : undefined;
 
   return node.kind === 'string' && node.value.includes('\n') ? (
     <TextArea
@@ -30,7 +28,7 @@ function TextControl({ node, name, onChange }: { node: TextNode; name: string; o
       maxRows={16}
       readOnly={readOnly}
       value={node.value}
-      onChange={(e) => onChange(nodeFromText(e.currentTarget.value))}
+      onChange={(e) => onChange(scalarFromText(format, node, e.currentTarget.value))}
     />
   ) : (
     <TextInput
@@ -40,7 +38,7 @@ function TextControl({ node, name, onChange }: { node: TextNode; name: string; o
       className={node.kind === 'string' ? undefined : 'font-mono'}
       inputMode={node.kind === 'integer' || node.kind === 'float' ? 'decimal' : undefined}
       value={node.value}
-      onChange={(e) => onChange(nodeFromText(e.currentTarget.value))}
+      onChange={(e) => onChange(scalarFromText(format, node, e.currentTarget.value))}
     />
   );
 }

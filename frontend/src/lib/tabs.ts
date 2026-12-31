@@ -40,7 +40,7 @@ export const isTabDirty = (tab: EditorTab) => tab.content !== tab.file.content |
 /** Dirty and, in the visual editor, free of invalid numbers/dates. */
 export function isTabSavable(tab: EditorTab): boolean {
   if (tab.raw) return tab.content !== tab.file.content;
-  return !!tab.document && isDocumentDirty(tab) && isDocumentValid(tab.document);
+  return !!tab.document && isDocumentDirty(tab) && isDocumentValid(tab.document, tab.file.format);
 }
 
 export function upsertTab(tabs: EditorTab[], tab: EditorTab): EditorTab[] {

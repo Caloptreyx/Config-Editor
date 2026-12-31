@@ -113,10 +113,20 @@ describe('nodesEqual', () => {
 describe('validation', () => {
   test('integers must be exact decimal text', () => {
     const integer = (value: string): Node => ({ kind: 'integer', value });
-    assert.ok(isDocumentValid(integer('-12345678901234567890')));
-    assert.ok(!isDocumentValid(integer('007')));
-    assert.ok(!isDocumentValid(integer('1.5')));
-    assert.ok(!isDocumentValid(integer('')));
+    assert.ok(isDocumentValid(integer('-12345678901234567890'), 'json'));
+    assert.ok(!isDocumentValid(integer('007'), 'json'));
+    assert.ok(!isDocumentValid(integer('1.5'), 'json'));
+    assert.ok(!isDocumentValid(integer(''), 'json'));
+  });
+
+  test('yaml integers are valid as written in the file', () => {
+    const list = (...values: string[]): Node => ({
+      kind: 'array',
+      items: values.map((value) => ({ kind: 'integer', value })),
+    });
+    assert.ok(isDocumentValid(list('007', '+5', '0x1F', '0o17'), 'yaml'));
+    assert.ok(!isDocumentValid(list('7', '0o8'), 'yaml'));
+    assert.ok(!isDocumentValid(list('7', ''), 'yaml'));
   });
 
   test('floats are validated loosely, including special values', () => {
@@ -129,6 +139,11 @@ describe('validation', () => {
   });
 
   test('one invalid value deep in the tree invalidates the document', () => {
-    assert.ok(!isDocumentValid(updateAt(doc, [0, 0], () => ({ kind: 'integer', value: 'x' }))));
+    assert.ok(
+      !isDocumentValid(
+        updateAt(doc, [0, 0], () => ({ kind: 'integer', value: 'x' })),
+        'json',
+      ),
+    );
   });
 });

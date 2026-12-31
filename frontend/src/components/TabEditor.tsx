@@ -38,7 +38,7 @@ export default function TabEditor({
   const name = basename(tab.path);
   const dirty = isTabDirty(tab);
   const document = tab.raw ? null : tab.document;
-  const invalid = !!document && !isDocumentValid(document);
+  const invalid = !!document && !isDocumentValid(document, tab.file.format);
 
   const doReview = () => {
     const base = { name, format: tab.file.format, original: tab.file.content };

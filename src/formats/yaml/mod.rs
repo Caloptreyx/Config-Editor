@@ -7,7 +7,7 @@ mod scalar;
 mod tree;
 mod write;
 
-pub use scalar::float_text;
+pub use scalar::{float_text, is_integer, typed};
 
 pub fn parse(source: &str) -> Result<Node, ParseError> {
     Ok(tree::build(source)?.map_or(Node::Object { entries: Vec::new() }, |(_, node)| node))
@@ -164,6 +164,191 @@ motd: |
             .replace("- world_nether   #", "- 'nether: hot'   #")
             .replace("monsters: 70", "monsters: 'yes'");
         assert_eq!(apply(PAPER, &document), expected);
+    }
+
+    /// Lines from spigot.yml, bukkit.yml and Paper's world defaults.
+    const SPIGOT: &str = "\
+# This is the main configuration file for Spigot.
+config-version: 12
+settings:
+  timeout-time: 60   # seconds
+  restart-script: ./start.sh
+  attribute:
+    maxHealth:
+      max: 1024.0
+messages:
+  whitelist: You are not whitelisted on this server!
+  unknown-command: 'Unknown command. Type \"/help\" for help.'
+  outdated-client: \"Outdated client! Please use {0}\"
+world-settings:
+  default:
+    # the server.properties value when `default`
+    view-distance: default
+    mob-spawn-range: 8
+    hopper-can-load-chunks: no
+    feature-seeds: 0042
+    entity-activation-range: {animals: 32, monsters: default}
+commands:
+  spam-exclusions:
+  - /skill
+  - default   # all
+  - '10'
+  replace-commands: [setblock, summon, '0']
+minimum-api: 1.21.4
+";
+
+    /// What the form sends when `text` is typed over the value at `path`.
+    fn type_over(source: &str, path: &[&str], text: &str) -> String {
+        let mut document = parse(source).unwrap();
+        let node = get(&mut document, path);
+        *node = Node::String {
+            value: text.into(),
+            plain: !matches!(node, Node::String { plain: false, .. }),
+        };
+        Format::Yaml.apply(source, &document).unwrap()
+    }
+
+    #[test]
+    fn typed_values_are_saved_as_if_typed_in_the_file() {
+        let view_distance: &[&str] = &["world-settings", "default", "view-distance"];
+        let whitelist: &[&str] = &["messages", "whitelist"];
+        let unknown_command: &[&str] = &["messages", "unknown-command"];
+        let range: &[&str] = &["world-settings", "default", "entity-activation-range"];
+        let range = |key| [range, &[key]].concat();
+        let spam = |index| vec!["commands", "spam-exclusions", index];
+        let replace = |index| vec!["commands", "replace-commands", index];
+
+        // (path, typed text, text of the changed line, the same after saving)
+        let mut cases: Vec<(Vec<&str>, &str, &str, String)> = Vec::new();
+        for (typed, written) in [
+            ("10", "10"),
+            (" 10 ", "10"),
+            ("-1", "-1"),
+            ("1.10", "1.10"),
+            ("1e3", "1e3"),
+            ("007", "007"),
+            ("0x1F", "0x1F"),
+            ("123456789012345678901234567890", "123456789012345678901234567890"),
+            ("1_000", "1_000"),
+            ("true", "true"),
+            ("yes", "yes"),
+            ("off", "off"),
+            ("null", "null"),
+            ("12:30", "12:30"),
+            ("world", "world"),
+        ] {
+            let after = format!("view-distance: {written}");
+            cases.push((view_distance.to_vec(), typed, "view-distance: default", after));
+        }
+        for (typed, written) in [
+            ("Note: closed", "'Note: closed'"),
+            ("Closed #2", "'Closed #2'"),
+            ("#closed", "'#closed'"),
+            ("https://a.b/#c", "https://a.b/#c"),
+            ("Closed ", "'Closed '"),
+            ("- closed", "'- closed'"),
+            ("", "''"),
+        ] {
+            let after = format!("whitelist: {written}");
+            let before = "whitelist: You are not whitelisted on this server!";
+            cases.push((whitelist.to_vec(), typed, before, after));
+        }
+        for text in ["10", "1.10", "007", "true", "no", "null", ""] {
+            let single = "'Unknown command. Type \"/help\" for help.'";
+            cases.push((unknown_command.to_vec(), text, single, format!("'{text}'")));
+            let double = "\"Outdated client! Please use {0}\"";
+            let path = vec!["messages", "outdated-client"];
+            cases.push((path, text, double, format!("\"{text}\"")));
+        }
+        for (path, typed, before, after) in [
+            (vec!["settings", "timeout-time"], "default", "60   #", "default   #"),
+            (vec!["settings", "attribute", "maxHealth", "max"], "2048", "1024.0", "2048"),
+            (vec!["world-settings", "default", "mob-spawn-range"], "4.5", "range: 8", "range: 4.5"),
+            (
+                vec!["world-settings", "default", "hopper-can-load-chunks"],
+                "yes",
+                "chunks: no",
+                "chunks: yes",
+            ),
+            (vec!["world-settings", "default", "feature-seeds"], "0043", "0042", "0043"),
+            (range("animals"), "default", "animals: 32", "animals: default"),
+            (range("monsters"), "16", "monsters: default", "monsters: 16"),
+            (range("monsters"), "a, b", "monsters: default", "monsters: 'a, b'"),
+            (spam("1"), "10", "- default   #", "- 10   #"),
+            (spam("1"), "a: b", "- default   #", "- 'a: b'   #"),
+            (spam("2"), "20", "- '10'", "- '20'"),
+            (replace("0"), "5", "[setblock,", "[5,"),
+            (replace("2"), "1", "'0']", "'1']"),
+            (vec!["minimum-api"], "1.21.10", "1.21.4", "1.21.10"),
+        ] {
+            cases.push((path, typed, before, after.to_string()));
+        }
+
+        for source in [SPIGOT.to_string(), SPIGOT.replace('\n', "\r\n")] {
+            for (path, typed, before, after) in &cases {
+                assert_eq!(source.matches(before).count(), 1, "{before}");
+                assert_eq!(
+                    type_over(&source, path, typed),
+                    source.replace(before, after),
+                    "{path:?} -> {typed:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn text_chosen_for_a_new_value_stays_text() {
+        let mut document = parse("a: default\n").unwrap();
+        entries(&mut document, &[]).push(Entry::new("b", Node::string("10"), None));
+        assert_eq!(apply("a: default\n", &document), "a: default\nb: '10'\n");
+    }
+
+    #[test]
+    fn items_edited_to_equal_their_neighbours_keep_their_type_and_comment() {
+        let quoted = |value: &str| Node::string(value);
+        let plain = |value: &str| Node::String { value: value.into(), plain: true };
+        let cases = [
+            (
+                "- default # a\n- 'yes' # b\n",
+                vec![plain("yes"), quoted("yes")],
+                "- yes # a\n- 'yes' # b\n",
+            ),
+            (
+                "- 'x' # a\n- yes # b\n",
+                vec![quoted("yes"), plain("yes")],
+                "- 'yes' # a\n- yes # b\n",
+            ),
+            (
+                "- a # a\n- default # b\n- 10 # c\n",
+                vec![plain("a"), plain("10"), plain("10")],
+                "- a # a\n- 10 # b\n- 10 # c\n",
+            ),
+            // with another change in the same save
+            (
+                "- default # a\n- 'yes' # b\n- '20' # c\n",
+                vec![plain("yes"), quoted("yes"), quoted("30")],
+                "- yes # a\n- 'yes' # b\n- '30' # c\n",
+            ),
+            (
+                "- default # a\n- 'yes' # b\n- 'no' # c\n",
+                vec![plain("yes"), quoted("no"), quoted("no")],
+                "- yes # a\n- 'no' # b\n- 'no' # c\n",
+            ),
+        ];
+        for (source, items, expected) in cases {
+            let saved = Format::Yaml.apply(source, &Node::Array { items });
+            assert_eq!(saved.as_deref(), Ok(expected), "{source}");
+        }
+    }
+
+    #[test]
+    fn moved_items_keep_their_type() {
+        let lines = ["- yes", "- '10'", "- 0042", "- 'off'", "- 1_000", "- '2026-01-31 18:00'"];
+        let mut document = parse(&lines.join("\n")).unwrap();
+        items(&mut document, &[]).reverse();
+        let mut reversed = lines;
+        reversed.reverse();
+        assert_eq!(apply(&lines.join("\n"), &document), reversed.join("\n"));
     }
 
     #[test]

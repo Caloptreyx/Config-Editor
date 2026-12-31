@@ -17,7 +17,7 @@ const entrySchema: z.ZodType<Entry> = z.lazy(() =>
 
 const nodeSchema: z.ZodType<Node> = z.lazy(() =>
   z.discriminatedUnion('kind', [
-    z.object({ kind: z.literal('string'), value: z.string() }),
+    z.object({ kind: z.literal('string'), value: z.string(), plain: z.boolean().optional() }),
     z.object({ kind: z.literal('integer'), value: z.string() }),
     z.object({ kind: z.literal('float'), value: z.string() }),
     z.object({ kind: z.literal('boolean'), value: z.boolean() }),

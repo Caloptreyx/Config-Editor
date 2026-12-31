@@ -8,13 +8,35 @@ pub fn resolve(text: &str) -> Node {
         "" | "~" | "null" | "Null" | "NULL" => Node::Null,
         "true" | "True" | "TRUE" => Node::Boolean { value: true },
         "false" | "False" | "FALSE" => Node::Boolean { value: false },
-        _ => match integer(text) {
-            Some(value) => Node::Integer { value },
-            None if is_float(text) => Node::Float {
-                value: text.to_string(),
-            },
-            None => Node::string(text),
+        _ if is_integer(text) => Node::Integer {
+            value: text.to_string(),
         },
+        _ if is_float(text) => Node::Float {
+            value: text.to_string(),
+        },
+        _ => plain_string(text),
+    }
+}
+
+/// The value of `text` entered over an unquoted value: the one it has when typed into the
+/// file. Emptying a value leaves empty text, not null: Bukkit replaces null with the
+/// setting's default.
+pub fn typed(text: &str) -> Node {
+    let trimmed = text.trim_matches([' ', '\t', '\r', '\n']);
+    if trimmed.is_empty() {
+        return Node::string(text);
+    }
+    match resolve(trimmed) {
+        // the file would drop the spaces around text too, but only quotes can keep them
+        Node::String { .. } if !yaml11_special(trimmed) => plain_string(text),
+        node => node,
+    }
+}
+
+fn plain_string(text: &str) -> Node {
+    Node::String {
+        value: text.to_string(),
+        plain: true,
     }
 }
 
@@ -33,37 +55,17 @@ pub fn resolve_tagged(text: &str, tag: &str) -> Option<Node> {
     }
 }
 
-/// Decimal text of a core schema integer (`[-+]?[0-9]+`, `0o[0-7]+`, `0x[0-9a-fA-F]+`).
-fn integer(text: &str) -> Option<String> {
-    if let Some(octal) = text.strip_prefix("0o") {
-        return radix(octal, 8);
-    }
-    if let Some(hex) = text.strip_prefix("0x") {
-        return radix(hex, 16);
-    }
-    let (negative, digits) = match text.as_bytes().first()? {
-        b'-' => (true, &text[1..]),
-        b'+' => (false, &text[1..]),
-        _ => (false, text),
+/// Core schema integers: `[-+]?[0-9]+`, `0o[0-7]+`, `0x[0-9a-fA-F]+`.
+pub fn is_integer(text: &str) -> bool {
+    let (digits, valid): (&str, fn(u8) -> bool) = if let Some(octal) = text.strip_prefix("0o") {
+        (octal, |byte| matches!(byte, b'0'..=b'7'))
+    } else if let Some(hex) = text.strip_prefix("0x") {
+        (hex, |byte| byte.is_ascii_hexdigit())
+    } else {
+        let digits = text.strip_prefix(['-', '+']).unwrap_or(text);
+        (digits, |byte| byte.is_ascii_digit())
     };
-    if digits.is_empty() || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
-        return None;
-    }
-    let digits = digits.trim_start_matches('0');
-    Some(match (negative, digits.is_empty()) {
-        (_, true) => "0".to_string(),
-        (true, false) => format!("-{digits}"),
-        (false, false) => digits.to_string(),
-    })
-}
-
-fn radix(digits: &str, radix: u32) -> Option<String> {
-    if digits.is_empty() || !digits.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-        return None;
-    }
-    u128::from_str_radix(digits, radix)
-        .ok()
-        .map(|value| value.to_string())
+    !digits.is_empty() && digits.bytes().all(valid)
 }
 
 /// Core schema floats that are not integers, including `.inf` / `.nan` spellings.
@@ -120,10 +122,11 @@ pub enum Context {
     Key,
 }
 
-/// The source text of a scalar (never a collection), preferring the original `style`.
+/// The source text of a scalar (never a collection), preferring the original `style` for text
+/// that is not `plain`.
 pub fn render(node: &Node, style: Option<ScalarStyle>, context: Context) -> String {
     match node {
-        Node::String { value } => string(value, style, context),
+        Node::String { value, plain } => string(value, *plain, style, context),
         Node::Integer { value } | Node::Float { value } | Node::Datetime { value } => {
             value.clone()
         }
@@ -133,7 +136,7 @@ pub fn render(node: &Node, style: Option<ScalarStyle>, context: Context) -> Stri
     }
 }
 
-fn string(value: &str, style: Option<ScalarStyle>, context: Context) -> String {
+fn string(value: &str, plain: bool, style: Option<ScalarStyle>, context: Context) -> String {
     if value.contains('\n') {
         if let Context::Block { indent } = context
             && let Some(block) = literal(value, indent)
@@ -144,10 +147,11 @@ fn string(value: &str, style: Option<ScalarStyle>, context: Context) -> String {
     }
     let flow = !matches!(context, Context::Block { .. });
     match style {
+        _ if plain && plain_ok(value, flow) => value.to_string(),
         Some(ScalarStyle::DoubleQuoted) => double_quoted(value),
         Some(ScalarStyle::SingleQuoted) if single_ok(value) => single_quoted(value),
         Some(ScalarStyle::SingleQuoted) => double_quoted(value),
-        _ if plain_ok(value, flow) => value.to_string(),
+        _ if plain_ok(value, flow) && !yaml11_special(value) => value.to_string(),
         _ if single_ok(value) => single_quoted(value),
         _ => double_quoted(value),
     }
@@ -155,11 +159,10 @@ fn string(value: &str, style: Option<ScalarStyle>, context: Context) -> String {
 
 /// A mapping key.
 pub fn key(value: &str) -> String {
-    string(value, None, Context::Key)
+    string(value, false, None, Context::Key)
 }
 
-/// Whether `value` can be written unquoted and still reads back as the same string, also
-/// for YAML 1.1 readers (SnakeYAML in Bukkit/Paper reads `yes`, `on`, `1:30` as non-text).
+/// Whether `value` can be written unquoted and still reads back as the same string.
 fn plain_ok(value: &str, flow: bool) -> bool {
     let Some(first) = value.chars().next() else {
         return false;
@@ -181,15 +184,15 @@ fn plain_ok(value: &str, flow: bool) -> bool {
         && !value.ends_with(':')
         && !(flow && value.chars().any(is_flow))
         && matches!(resolve(value), Node::String { .. })
-        && !yaml11_special(value)
 }
 
 fn is_flow(c: char) -> bool {
     matches!(c, ',' | '[' | ']' | '{' | '}')
 }
 
-/// Text YAML 1.1 readers resolve to booleans, null or numbers.
-fn yaml11_special(value: &str) -> bool {
+/// Text YAML 1.1 readers (SnakeYAML in Bukkit/Paper) resolve to booleans, null, numbers or
+/// dates: `yes`, `on`, `1:30`, `1_000`, `2026-01-31 18:00`.
+pub(super) fn yaml11_special(value: &str) -> bool {
     let lower = value.to_ascii_lowercase();
     if matches!(lower.as_str(), "y" | "n" | "yes" | "no" | "on" | "off" | "~" | "null") {
         return true;
@@ -199,7 +202,27 @@ fn yaml11_special(value: &str) -> bool {
         && unsigned
             .chars()
             .all(|c| c.is_ascii_digit() || matches!(c, '_' | ':' | '.' | 'e' | 'E' | '+' | '-'));
-    numeric || matches!(lower.as_str(), ".inf" | "-.inf" | "+.inf" | ".nan")
+    let radix = unsigned
+        .strip_prefix("0x")
+        .or_else(|| unsigned.strip_prefix("0b"))
+        .is_some_and(|digits| digits.bytes().all(|b| b.is_ascii_hexdigit() || b == b'_'));
+    numeric
+        || radix
+        || starts_with_date(value)
+        || matches!(lower.as_str(), ".inf" | "-.inf" | "+.inf" | ".nan")
+}
+
+/// `YYYY-M-D` at the start; a time may follow it.
+fn starts_with_date(value: &str) -> bool {
+    let digits = |part: &str| part.bytes().all(|byte| byte.is_ascii_digit());
+    let mut parts = value.splitn(3, '-');
+    parts.next().is_some_and(|year| year.len() == 4 && digits(year))
+        && parts
+            .next()
+            .is_some_and(|month| matches!(month.len(), 1 | 2) && digits(month))
+        && parts
+            .next()
+            .is_some_and(|day| day.starts_with(|c: char| c.is_ascii_digit()))
 }
 
 fn single_ok(value: &str) -> bool {
@@ -275,16 +298,31 @@ mod tests {
         assert_eq!(resolve("~"), Node::Null);
         assert_eq!(resolve("True"), Node::Boolean { value: true });
         assert_eq!(resolve("yes"), Node::string("yes"));
-        assert_eq!(resolve("+0042"), Node::Integer { value: "42".into() });
-        assert_eq!(resolve("-0"), Node::Integer { value: "0".into() });
-        assert_eq!(resolve("0x1F"), Node::Integer { value: "31".into() });
-        assert_eq!(resolve("0o17"), Node::Integer { value: "15".into() });
+        for literal in ["42", "+0042", "-0", "0x1F", "0o17", "123456789012345678901234567890"] {
+            assert_eq!(resolve(literal), Node::Integer { value: literal.into() });
+        }
         assert_eq!(resolve("1.50"), Node::Float { value: "1.50".into() });
         assert_eq!(resolve("1e3"), Node::Float { value: "1e3".into() });
         assert_eq!(resolve("-.inf"), Node::Float { value: "-.inf".into() });
         assert_eq!(resolve("1.2.3"), Node::string("1.2.3"));
         assert_eq!(resolve("."), Node::string("."));
         assert_eq!(resolve("0x"), Node::string("0x"));
+        assert_eq!(resolve("0o18"), Node::string("0o18"));
+    }
+
+    #[test]
+    fn typed_text_has_the_type_it_would_have_in_the_file() {
+        assert_eq!(typed("10"), Node::Integer { value: "10".into() });
+        assert_eq!(typed(" 10 "), Node::Integer { value: "10".into() });
+        assert_eq!(typed("1.10"), Node::Float { value: "1.10".into() });
+        assert_eq!(typed("true"), Node::Boolean { value: true });
+        assert_eq!(typed("~"), Node::Null);
+        assert_eq!(typed("yes "), Node::string("yes"));
+        assert_eq!(typed("[Lobby] "), Node::string("[Lobby] "));
+        assert_eq!(typed(""), Node::string(""));
+        assert_eq!(typed(" "), Node::string(" "));
+        // not a space YAML drops: the file holds text
+        assert_eq!(typed("10\u{a0}"), Node::string("10\u{a0}"));
     }
 
     #[test]
@@ -310,6 +348,10 @@ mod tests {
             ("yes", "'yes'"),
             ("12:30", "'12:30'"),
             ("1.2.3", "'1.2.3'"),
+            ("0b101", "'0b101'"),
+            ("-0x1F", "'-0x1F'"),
+            ("2026-01-31 18:00", "'2026-01-31 18:00'"),
+            ("2026-01 report", "2026-01 report"),
             ("", "''"),
             ("a: b", "'a: b'"),
             ("#tag", "'#tag'"),
@@ -333,6 +375,30 @@ mod tests {
             render(&Node::string("it's"), Some(ScalarStyle::SingleQuoted), block),
             "'it''s'"
         );
+    }
+
+    #[test]
+    fn plain_text_is_quoted_only_when_yaml_requires_it() {
+        let block = Context::Block { indent: 2 };
+        let cases = [
+            ("yes", "yes"),
+            ("12:30", "12:30"),
+            ("1_000", "1_000"),
+            ("1.21.4", "1.21.4"),
+            ("http://example.com/#top", "http://example.com/#top"),
+            ("a: b", "'a: b'"),
+            ("a #b", "'a #b'"),
+            ("#tag", "'#tag'"),
+            ("*", "'*'"),
+            ("-", "'-'"),
+        ];
+        for (value, expected) in cases {
+            let style = Some(ScalarStyle::Plain);
+            assert_eq!(render(&plain_string(value), style, block), expected, "{value:?}");
+            assert_eq!(render(&plain_string(value), None, block), expected, "{value:?}");
+        }
+        assert_eq!(render(&plain_string("a,b"), None, block), "a,b");
+        assert_eq!(render(&plain_string("a,b"), None, Context::Flow), "'a,b'");
     }
 
     #[test]

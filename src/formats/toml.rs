@@ -168,9 +168,7 @@ fn item_node(item: &Item) -> Option<Node> {
 
 fn value_node(value: &Value) -> Node {
     match value {
-        Value::String(string) => Node::String {
-            value: string.value().clone(),
-        },
+        Value::String(string) => Node::string(string.value()),
         Value::Integer(integer) => Node::Integer {
             value: integer.value().to_string(),
         },
@@ -1039,7 +1037,7 @@ impl Writer {
             }
             node => {
                 let mut fresh = match node {
-                    Node::String { value: text } => self.string_value(text, Some(&*value)),
+                    Node::String { value: text, .. } => self.string_value(text, Some(&*value)),
                     node => self.new_value(node),
                 };
                 *fresh.decor_mut() = value.decor().clone();
@@ -1202,7 +1200,7 @@ impl Writer {
 
     fn new_value(&mut self, node: &Node) -> Value {
         match node {
-            Node::String { value } => self.string_value(value, None),
+            Node::String { value, .. } => self.string_value(value, None),
             Node::Integer { value } => match value.parse::<i64>() {
                 Ok(integer) => Value::from(integer),
                 Err(_) => self.unstorable(),

@@ -13,10 +13,10 @@ Package name: `dev.caloptreyx.configeditor` · Requires panel `>=1.2.10`
 
 - **Six formats**: YAML, JSON (including JSONC-style `//` and `/* */` comments and trailing commas),
   TOML, Java `.properties` (`server.properties`, `eula.txt`), `.env` files and INI (`.ini`, `.cfg`).
-- **Fields that fit the value**: switches for booleans, validated number fields that keep large
-  integers such as seeds and Discord IDs exact, multi-line text areas, null values you can fill in,
-  and TOML dates. Objects become collapsible groups, lists get add, remove and reorder controls, and
-  keys can be added or removed where the format allows it.
+- **Fields that fit the value**: switches for booleans, number fields that keep large integers such as
+  seeds and Discord IDs exact, multi-line text areas, null values you can fill in, and TOML dates.
+  Objects become collapsible groups, lists get add, remove and reorder controls, and keys can be added
+  or removed where the format allows it.
 - **Minimal-diff saving**: the backend re-reads the file and edits only the text of changed entries.
   Untouched parts keep their exact bytes, including comments, quote style and CRLF line endings.
 - **Comments as help text**: the comment written above a key appears as the description of its field.
@@ -47,6 +47,10 @@ document and turns the difference into text edits:
 - A value equal to the file's current value is not touched.
 - A changed value is replaced in place; the key, separator, quote style and any comment on the same
   line stay.
+- In YAML, what you type over an unquoted value is saved as if you had typed it in the file:
+  `view-distance: default` becomes `view-distance: 10` or `1.10`, `true`, `yes`, `null`, and back.
+  Quotes are added only when YAML needs them (`'Note: closed'`), or to keep an emptied text empty
+  (`''`). A quoted value stays quoted text: `'10'` becomes `'20'`.
 - A removed key loses its own lines and the comment block directly above it. List items lose their
   own lines.
 - A new key or item is added at the end of its object or list, indented like its neighbours.
@@ -58,7 +62,7 @@ document you submitted.
 
 | Format | Files | Value types | Notes |
 |---|---|---|---|
-| YAML | `*.yml`, `*.yaml` | all except dates | YAML 1.2 core schema. Anchors, aliases, custom tags and multi-document files open in raw mode. New strings that YAML 1.1 (SnakeYAML) would read as something else, such as `yes` or `on`, are quoted. |
+| YAML | `*.yml`, `*.yaml` | all except dates | YAML 1.2 core schema. Anchors, aliases, custom tags and multi-document files open in raw mode. Integers are shown as written (`007`, `0x1F`). A new key or list item added as Text is quoted when YAML 1.1 (SnakeYAML) would read it as something else, such as `10`, `yes` or `on`. |
 | JSON | `*.json`, `*.jsonc` | all except dates | Numbers keep their exact text. NaN and infinity are refused. |
 | TOML | `*.toml` | all except null | Key/value lines of a table are kept before its sub-tables; integers must fit in 64 bits. |
 | Properties | `*.properties`, `eula.txt` | text, numbers, booleans | Java escapes and line continuations are understood. |
@@ -135,7 +139,7 @@ All routes live under `/api/client/servers/{server}/config-editor`:
 |---|---|
 | `GET /files?directory=` | Folders and supported files of a directory |
 | `GET /file?path=` | Content, hash, parsed document (or the parse error) |
-| `PUT /file` | Save a document (`expected_hash`, `dry_run`, `force`) |
+| `PUT /file` | Save a document (`expected_hash`, `dry_run`, `force`). YAML strings with `"plain": true` (unquoted in the file) are read as YAML, others stay text |
 | `PUT /file/raw` | Save raw text |
 | `GET`, `POST`, `DELETE /favorites` | The user's favorites on the server |
 

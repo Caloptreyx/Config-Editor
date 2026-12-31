@@ -155,12 +155,7 @@ impl Parser<'_> {
         let (node, shape) = match self.peek() {
             Some(b'{') => self.object(depth)?,
             Some(b'[') => self.array(depth)?,
-            Some(b'"') => (
-                Node::String {
-                    value: self.string()?,
-                },
-                Shape::Scalar,
-            ),
+            Some(b'"') => (Node::string(self.string()?), Shape::Scalar),
             Some(b'-' | b'0'..=b'9') => (self.number()?, Shape::Scalar),
             Some(_) => (self.keyword()?, Shape::Scalar),
             None => return Err(self.error("unexpected end of file")),
@@ -521,7 +516,7 @@ impl Style {
                 indent,
                 multiline,
             ),
-            Node::String { value } | Node::Datetime { value } => push_quoted(out, value),
+            Node::String { value, .. } | Node::Datetime { value } => push_quoted(out, value),
             Node::Integer { value } | Node::Float { value } => out.push_str(value),
             Node::Boolean { value } => out.push_str(if *value { "true" } else { "false" }),
             Node::Null => out.push_str("null"),

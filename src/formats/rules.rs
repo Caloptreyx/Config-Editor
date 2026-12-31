@@ -1,6 +1,6 @@
 //! Validates a submitted document against the format's rules and normalizes its scalars
 //! to what the format will store, so `parse(apply(file, doc)) == check(doc)`.
-use super::{Entry, Format, Node, flat};
+use super::{Entry, Format, Node, flat, yaml};
 
 /// The validated document, or one message per problem (prefixed with the entry path).
 pub fn check(format: Format, document: &Node) -> Result<Node, Vec<String>> {
@@ -143,7 +143,15 @@ impl Checker {
     fn scalar(&mut self, node: &Node, path: &str) -> Node {
         let flat = matches!(self.format, Format::Properties | Format::Env | Format::Ini);
         match node {
-            Node::Integer { value } if !is_integer(value) => {
+            Node::String { value, plain: true } if matches!(self.format, Format::Yaml) => {
+                yaml::typed(value)
+            }
+            Node::Integer { value }
+                if match self.format {
+                    Format::Yaml => !yaml::is_integer(value),
+                    _ => !is_integer(value),
+                } =>
+            {
                 self.error(path, format!("`{value}` is not a whole number"));
                 node.clone()
             }
@@ -208,7 +216,7 @@ mod tests {
             ("server", object(vec![("port", int("08")), ("port", int("1"))])),
             ("list", Node::Array { items: vec![int("x")] }),
         ]);
-        let errors = check(Format::Yaml, &document).unwrap_err();
+        let errors = check(Format::Json, &document).unwrap_err();
         assert_eq!(errors, vec![
             "server.port: `08` is not a whole number",
             "server.port: duplicate key",

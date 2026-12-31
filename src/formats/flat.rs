@@ -26,7 +26,7 @@ pub fn infer(text: &str) -> Node {
 /// The text a scalar is written as; `None` for collections, null and dates.
 pub fn scalar_text(node: &Node) -> Option<String> {
     match node {
-        Node::String { value } | Node::Integer { value } | Node::Float { value } => {
+        Node::String { value, .. } | Node::Integer { value } | Node::Float { value } => {
             Some(value.clone())
         }
         Node::Boolean { value } => Some(value.to_string()),

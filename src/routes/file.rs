@@ -58,9 +58,9 @@ async fn max_size(state: &GetState) -> Result<u64, ApiResponse> {
 /// How many times the file's size a save request may be. Saves send the file again, as
 /// JSON-escaped text (`/file/raw`) or as the tagged document (`/file`), which runs about
 /// 4x a typical `server.properties` (`20` becomes `{"kind":"integer","value":"20"}`)
-/// and past 10x for files of very short lines. Axum's default 2 MiB limit cut saves off
-/// well below `max_file_manager_view_size`, so files that opened could not be saved.
-const BODY_SIZE_FACTOR: u64 = 16;
+/// and past 20x for a one-line YAML list of single letters. Axum's default 2 MiB limit cut
+/// saves off well below `max_file_manager_view_size`, so files that opened could not be saved.
+const BODY_SIZE_FACTOR: u64 = 24;
 /// Room for the path, hash and flags around the content.
 const BODY_SIZE_SLACK: u64 = 64 * 1024;
 
@@ -362,6 +362,12 @@ mod tests {
         assert!(body.len() <= limit, "{} > {limit}", body.len());
         // The case the fixed 2 MiB default got wrong: a body several times the file.
         assert!(body.len() > 2 * source.len());
+
+        // The densest document: one-letter items without quotes.
+        let list = format!("[{}a]", "a,".repeat(100_000));
+        let document = serde_json::to_vec(&Format::Yaml.parse(&list).unwrap()).unwrap();
+        let limit = body_limit(list.len() as u64);
+        assert!(document.len() <= limit, "{} > {limit}", document.len());
 
         // Raw saves of text that JSON escapes the most (`\u0001` for one byte).
         let control = "\u{1}".repeat(source.len());

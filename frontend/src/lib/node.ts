@@ -2,7 +2,8 @@ export const FORMATS = ['yaml', 'json', 'toml', 'properties', 'env', 'ini'] as c
 export type Format = (typeof FORMATS)[number];
 
 export type Node =
-  | { kind: 'string'; value: string }
+  /** `plain`: YAML text written without quotes; the backend reads its new value like text typed in the file. */
+  | { kind: 'string'; value: string; plain?: boolean }
   | { kind: 'integer'; value: string }
   | { kind: 'float'; value: string }
   | { kind: 'boolean'; value: boolean }
@@ -26,6 +27,8 @@ export type TextNode = NodeOf<'string'> | NodeOf<'integer'> | NodeOf<'float'> | 
 export type NodePath = readonly number[];
 
 export const INTEGER_PATTERN = /^-?(0|[1-9][0-9]*)$/;
+/** YAML integers are kept as written: `007`, `+5`, `0x1F`. */
+export const YAML_INTEGER_PATTERN = /^([-+]?[0-9]+|0o[0-7]+|0x[0-9a-fA-F]+)$/;
 // loose on purpose: the backend decides with the target format's own float grammar
 const FLOAT_PATTERN = /^[+-]?([0-9][0-9_]*(\.[0-9_]*)?|\.[0-9][0-9_]*)([eE][+-]?[0-9_]+)?$/;
 const FLOAT_SPECIAL_PATTERN = /^[+-]?\.?(inf|infinity|nan)$/i;
@@ -34,18 +37,18 @@ export const isValidFloat = (text: string) => FLOAT_PATTERN.test(text) || FLOAT_
 
 export const isContainer = (node: Node): node is ContainerNode => node.kind === 'array' || node.kind === 'object';
 
-export function isValidScalar(node: Node): boolean {
-  if (node.kind === 'integer') return INTEGER_PATTERN.test(node.value);
+export function isValidScalar(node: Node, format: Format): boolean {
+  if (node.kind === 'integer') return (format === 'yaml' ? YAML_INTEGER_PATTERN : INTEGER_PATTERN).test(node.value);
   if (node.kind === 'float') return isValidFloat(node.value);
   if (node.kind === 'datetime') return node.value.trim().length > 0;
   return true;
 }
 
 /** True when every integer/float/datetime in the tree holds a value the backend can accept. */
-export function isDocumentValid(node: Node): boolean {
-  if (node.kind === 'array') return node.items.every(isDocumentValid);
-  if (node.kind === 'object') return node.entries.every((entry) => isDocumentValid(entry.value));
-  return isValidScalar(node);
+export function isDocumentValid(node: Node, format: Format): boolean {
+  if (node.kind === 'array') return node.items.every((item) => isDocumentValid(item, format));
+  if (node.kind === 'object') return node.entries.every((entry) => isDocumentValid(entry.value, format));
+  return isValidScalar(node, format);
 }
 
 export function defaultNode(kind: NodeKind): Node {

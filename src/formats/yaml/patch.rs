@@ -356,7 +356,7 @@ fn flow_patchable(node: &YNode, old: &Node, new: &Node) -> bool {
 /// Whether the last line written for `node` belongs to a literal block (multi-line string).
 fn ends_with_block(node: &Node) -> bool {
     match node {
-        Node::String { value } => value.contains('\n'),
+        Node::String { value, .. } => value.contains('\n'),
         Node::Array { items } => items.last().is_some_and(ends_with_block),
         Node::Object { entries } => entries.last().is_some_and(|entry| ends_with_block(&entry.value)),
         _ => false,
@@ -371,16 +371,21 @@ fn is_empty_collection(node: &Node) -> bool {
     }
 }
 
-/// Index pairs of a longest common subsequence of equal items.
+/// Index pairs of the same items in order: as many as possible, then as many as possible in
+/// their old place. Without the latter, an item edited to equal its neighbour would pass for a
+/// removed and an added one, and the two would trade comments.
 fn common_items(old: &[Node], new: &[Node]) -> Vec<(usize, usize)> {
     let width = new.len() + 1;
-    let mut lengths = vec![0u32; (old.len() + 1) * width];
+    // one more item outweighs any number of items in place
+    let item = old.len().min(new.len()) as u32 + 1;
+    let mut scores = vec![0u32; (old.len() + 1) * width];
     for i in (0..old.len()).rev() {
         for j in (0..new.len()).rev() {
-            lengths[i * width + j] = if old[i] == new[j] {
-                lengths[(i + 1) * width + j + 1] + 1
+            let skipped = scores[(i + 1) * width + j].max(scores[i * width + j + 1]);
+            scores[i * width + j] = if same_item(&old[i], &new[j]) {
+                skipped.max(scores[(i + 1) * width + j + 1] + item + u32::from(i == j))
             } else {
-                lengths[(i + 1) * width + j].max(lengths[i * width + j + 1])
+                skipped
             };
         }
     }
@@ -388,15 +393,37 @@ fn common_items(old: &[Node], new: &[Node]) -> Vec<(usize, usize)> {
     let mut pairs = Vec::new();
     let (mut i, mut j) = (0, 0);
     while i < old.len() && j < new.len() {
-        if old[i] == new[j] {
+        let score = scores[i * width + j];
+        if scores[(i + 1) * width + j] == score {
+            i += 1;
+        } else if scores[i * width + j + 1] == score {
+            j += 1;
+        } else {
             pairs.push((i, j));
             i += 1;
-            j += 1;
-        } else if lengths[(i + 1) * width + j] >= lengths[i * width + j + 1] {
-            i += 1;
-        } else {
             j += 1;
         }
     }
     pairs
+}
+
+/// Whether the items are equal also to YAML 1.1 readers, for which `yes` is not `'yes'`.
+fn same_item(old: &Node, new: &Node) -> bool {
+    match (old, new) {
+        (
+            Node::String { value, plain: was_plain },
+            Node::String { value: new, plain },
+        ) => value == new && (was_plain == plain || !scalar::yaml11_special(value)),
+        (Node::Array { items: old }, Node::Array { items: new }) => {
+            old.len() == new.len() && old.iter().zip(new).all(|(old, new)| same_item(old, new))
+        }
+        (Node::Object { entries: old }, Node::Object { entries: new }) => {
+            old.len() == new.len()
+                && old
+                    .iter()
+                    .zip(new)
+                    .all(|(old, new)| old.key == new.key && same_item(&old.value, &new.value))
+        }
+        _ => old == new,
+    }
 }

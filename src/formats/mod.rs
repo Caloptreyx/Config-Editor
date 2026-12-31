@@ -34,12 +34,18 @@ pub enum Format {
 }
 
 /// A parsed config document.
-#[derive(ToSchema, Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[derive(ToSchema, Serialize, Deserialize, Clone, Debug)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 #[schema(no_recursion)]
 pub enum Node {
-    String { value: String },
-    /// Decimal text, optional leading `-`.
+    String {
+        value: String,
+        /// YAML only: written without quotes. On requests the value is then read as YAML
+        /// typed into the file, so `10` is a number; without it the value stays text.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        plain: bool,
+    },
+    /// Decimal text, optional leading `-`; in YAML the literal as written (`007`, `0x1F`).
     Integer { value: String },
     /// The literal as written in the file or entered by the user.
     Float { value: String },
@@ -59,6 +65,23 @@ pub struct Entry {
     /// The comment block written directly above the key; ignored on requests.
     #[serde(default)]
     pub comment: Option<String>,
+}
+
+/// Strings compare by value; `plain` is presentation only.
+impl PartialEq for Node {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::String { value: a, .. }, Self::String { value: b, .. })
+            | (Self::Integer { value: a }, Self::Integer { value: b })
+            | (Self::Float { value: a }, Self::Float { value: b })
+            | (Self::Datetime { value: a }, Self::Datetime { value: b }) => a == b,
+            (Self::Boolean { value: a }, Self::Boolean { value: b }) => a == b,
+            (Self::Null, Self::Null) => true,
+            (Self::Array { items: a }, Self::Array { items: b }) => a == b,
+            (Self::Object { entries: a }, Self::Object { entries: b }) => a == b,
+            _ => false,
+        }
+    }
 }
 
 /// Entries compare by key and value; comments are presentation only.
@@ -82,6 +105,7 @@ impl Node {
     pub fn string(value: impl Into<String>) -> Self {
         Self::String {
             value: value.into(),
+            plain: false,
         }
     }
 
@@ -271,12 +295,36 @@ mod tests {
         }
     }
 
+    /// Text over text in the formats where the quotes, or the lack of a type, decide.
+    #[test]
+    fn number_like_text_keeps_the_type_the_file_gives_it() {
+        let cases = [
+            (Format::Json, "{\"a\": \"default\"}", "{\"a\": \"10\"}"),
+            (Format::Toml, "a = \"default\"\n", "a = \"10\"\n"),
+            (Format::Properties, "a=default\n", "a=10\n"),
+            (Format::Env, "a=default\n", "a=10\n"),
+            (Format::Env, "a='default'\n", "a='10'\n"),
+            (Format::Ini, "[s]\na = default\n", "[s]\na = 10\n"),
+        ];
+        for (format, source, expected) in cases {
+            let mut document = format.parse(source).unwrap();
+            let mut node = &mut document;
+            while let Node::Object { entries } = node {
+                node = &mut entries[0].value;
+            }
+            *node = Node::string("10");
+            assert_eq!(format.apply(source, &document).as_deref(), Ok(expected), "{format:?}");
+        }
+    }
+
     #[test]
     fn node_wire_format_is_tagged_snake_case() {
         let node = Node::Object {
             entries: vec![
                 Entry::new("port", Node::Integer { value: "25565".into() }, Some("c".into())),
                 Entry::new("motd", Node::Null, None),
+                Entry::new("name", Node::string("x"), None),
+                Entry::new("range", Node::String { value: "default".into(), plain: true }, None),
             ],
         };
         let json = serde_json::to_value(&node).unwrap();
@@ -287,6 +335,12 @@ mod tests {
                 "entries": [
                     { "key": "port", "value": { "kind": "integer", "value": "25565" }, "comment": "c" },
                     { "key": "motd", "value": { "kind": "null" }, "comment": null },
+                    { "key": "name", "value": { "kind": "string", "value": "x" }, "comment": null },
+                    {
+                        "key": "range",
+                        "value": { "kind": "string", "value": "default", "plain": true },
+                        "comment": null,
+                    },
                 ],
             })
         );
